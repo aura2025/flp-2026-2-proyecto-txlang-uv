@@ -546,19 +546,94 @@
           (else (valor->texto v)))))
 
 ;;; ==========================================================
-;;; 7. Chequeador de tipos (segunda entrega)
+;;; 7. Chequeador de tipos
 ;;; ==========================================================
-;; Recibe el programa y lo devuelve si está bien tipado; si no, aborta con
-;; eopl:error antes de que se evalúe. Mientras no exista, deja pasar todo.
+;; Recorre el árbol y le asigna un tipo a cada expresión, como en la Clase 9
+;; (EOPL 7.3). Trabaja con un ambiente de tipos y no consulta el almacén.
+;; Los tipos son los mismos del árbol (int-tipo, ref-tipo, proc-tipo...).
+;; abort no regresa, así que su tipo (sin-retorno) sirve para cualquier otro.
 
+;; ---------- ambiente de tipos ----------
+(define-datatype ambiente-de-tipos ambiente-de-tipos?
+  (empty-tenv)
+  (extend-tenv
+   (ids list?)
+   (tipos list?)
+   (old-tenv ambiente-de-tipos?)))
+
+(define apply-tenv
+  (lambda (tenv id)
+    (cases ambiente-de-tipos tenv
+      (empty-tenv ()
+        (eopl:error 'apply-tenv "No se encuentra ~s" id))
+      (extend-tenv (ids tipos old-tenv)
+        (letrec
+            ((buscar-tipo
+              (lambda (ids tipos)
+                (cond
+                  ((null? ids) (apply-tenv old-tenv id))
+                  ((equal? (car ids) id) (car tipos))
+                  (else (buscar-tipo (cdr ids) (cdr tipos)))))))
+          (buscar-tipo ids tipos))))))
+
+;; ---------- ayudas ----------
+(define sin-retorno? (lambda (ty) (eq? ty 'sin-retorno)))
+
+(define type-to-external-form
+  (lambda (ty)
+    (if (sin-retorno? ty)
+        "abort"
+        (unparse-tipo ty))))
+
+;; falla si el tipo encontrado no es el esperado (abort sirve para cualquiera)
+(define check-equal-type!
+  (lambda (encontrado esperado exp)
+    (if (or (sin-retorno? encontrado) (sin-retorno? esperado)
+            (equal? encontrado esperado))
+        #t
+        (eopl:error 'check-equal-type!
+                    "Se esperaba ~a y se encontro ~a en: ~a"
+                    (type-to-external-form esperado)
+                    (type-to-external-form encontrado)
+                    (unparse-expresion exp)))))
+
+;; tipo de dos ramas que deben coincidir: si una es abort vale el de la otra
+(define tipo-comun
+  (lambda (t1 t2 exp)
+    (begin
+      (check-equal-type! t2 t1 exp)
+      (if (sin-retorno? t1) t2 t1))))
+
+(define ultimo-tipo
+  (lambda (tipos)
+    (if (null? (cdr tipos))
+        (car tipos)
+        (ultimo-tipo (cdr tipos)))))
+
+(define types-of-expressions
+  (lambda (exps tenv)
+    (map (lambda (e) (type-of-expression e tenv)) exps)))
+
+;; ---------- type-of-program ----------
+(define type-of-program
+  (lambda (pgm)
+    (cases programa pgm
+      (un-programa (decls cuerpo)
+        (begin
+          (registrar-declaraciones decls)
+          (type-of-expression cuerpo (empty-tenv)))))))
+
+;; si el programa esta mal tipado aborta con eopl:error; si no, lo devuelve
 (define chequear-programa
-  (lambda (pgm) pgm))
+  (lambda (pgm)
+    (begin
+      (type-of-program pgm)
+      pgm)))
 
 ;; Tipo del programa, escrito como texto: "int", "ref(bool)", "(int -> int)".
 (define tipo-del-programa
   (lambda (texto)
-    (eopl:error 'tipo-del-programa "el chequeador de tipos llega en la segunda entrega")))
-
+    (type-to-external-form (type-of-program (scan&parse texto)))))
 
 
 ;;; ==========================================================
