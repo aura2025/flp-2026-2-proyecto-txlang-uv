@@ -635,6 +635,263 @@
   (lambda (texto)
     (type-to-external-form (type-of-program (scan&parse texto)))))
 
+;; ---------- type-of-expression ----------
+(define type-of-expression
+  (lambda (exp tenv)
+    (cases expresion exp
+      (lit-exp (n) (int-tipo))
+      (flotante-exp (f) (float-tipo))
+      (cadena-exp (c) (string-tipo))
+      (caracter-exp (c) (char-tipo))
+      (true-exp () (bool-tipo))
+      (false-exp () (bool-tipo))
+      (unit-exp () (unit-tipo))
+      (var-exp (id) (apply-tenv tenv id))
+      (let-exp (ids rands body)
+        (type-of-let-exp ids rands body tenv))
+      (ref-exp (e)
+        (let ((t (type-of-expression e tenv)))
+          (if (sin-retorno? t) t (ref-tipo t))))
+      (deref-exp (e)
+        (type-of-deref-exp e exp tenv))
+      (set-exp (e1 e2)
+        (type-of-set-exp e1 e2 exp tenv))
+      (begin-exp (primera resto)
+        (ultimo-tipo (types-of-expressions (cons primera resto) tenv)))
+      (if-exp (prueba entonces pruebas-elif entonces-elif sino)
+        (type-of-if-exp prueba entonces pruebas-elif entonces-elif sino exp tenv))
+      (while-exp (condicion body)
+        (begin
+          (check-equal-type! (type-of-expression condicion tenv) (bool-tipo) condicion)
+          (type-of-expression body tenv)
+          (unit-tipo)))
+      (prim-exp (prim rands)
+        (type-of-primitive prim (types-of-expressions rands tenv) exp))
+      (proc-exp (ids tipos body)
+        (type-of-proc-exp ids tipos body tenv))
+      (apply-exp (rator rands)
+        (type-of-application (type-of-expression rator tenv)
+                             (types-of-expressions rands tenv)
+                             rator rands exp))
+      (letrec-exp (tipos-ret procnames idss tiposs cuerpos body)
+        (type-of-letrec-exp tipos-ret procnames idss tiposs cuerpos body tenv))
+      (atomic-exp (body id si-falla)
+        (tipo-comun (type-of-expression body tenv)
+                    (type-of-expression si-falla
+                                        (extend-tenv (list id) (list (string-tipo)) tenv))
+                    exp))
+      (abort-exp (e)
+        (begin
+          (check-equal-type! (type-of-expression e tenv) (string-tipo) exp)
+          'sin-retorno))
+      (new-exp (nombre ids rands)
+        (type-of-new-exp nombre ids rands exp tenv))
+      (field-exp (e id)
+        (type-of-field-exp e id exp tenv)))))
+
+(define type-of-let-exp
+  (lambda (ids rands body tenv)
+    (type-of-expression body
+                        (extend-tenv ids (types-of-expressions rands tenv) tenv))))
+
+(define type-of-deref-exp
+  (lambda (e exp tenv)
+    (let ((t (type-of-expression e tenv)))
+      (if (sin-retorno? t)
+          t
+          (cases tipo t
+            (ref-tipo (guardado) guardado)
+            (else (eopl:error 'type-of-expression
+                              "En deref se esperaba ref(T) y se encontro ~a en: ~a"
+                              (type-to-external-form t) (unparse-expresion exp))))))))
+
+(define type-of-set-exp
+  (lambda (e1 e2 exp tenv)
+    (let ((t1 (type-of-expression e1 tenv))
+          (t2 (type-of-expression e2 tenv)))
+      (begin
+        (if (sin-retorno? t1)
+            #t
+            (cases tipo t1
+              (ref-tipo (guardado) (check-equal-type! t2 guardado exp))
+              (else (eopl:error 'type-of-expression
+                                "En set se esperaba ref(T) y se encontro ~a en: ~a"
+                                (type-to-external-form t1) (unparse-expresion exp)))))
+        (unit-tipo)))))
+
+;; la prueba debe ser bool y todas las ramas del mismo tipo
+;; (un elif se trata como un if dentro del else)
+(define type-of-if-exp
+  (lambda (prueba entonces pruebas-elif entonces-elif sino exp tenv)
+    (begin
+      (check-equal-type! (type-of-expression prueba tenv) (bool-tipo) prueba)
+      (let ((tipo-entonces (type-of-expression entonces tenv)))
+        (if (null? pruebas-elif)
+            (tipo-comun tipo-entonces (type-of-expression sino tenv) exp)
+            (tipo-comun tipo-entonces
+                        (type-of-if-exp (car pruebas-elif) (car entonces-elif)
+                                        (cdr pruebas-elif) (cdr entonces-elif)
+                                        sino exp tenv)
+                        exp))))))
+
+(define type-of-proc-exp
+  (lambda (ids tipos body tenv)
+    (let ((tipo-cuerpo (type-of-expression body (extend-tenv ids tipos tenv))))
+      (if (sin-retorno? tipo-cuerpo)
+          (eopl:error 'type-of-expression "El cuerpo de un proc no puede ser solo un abort")
+          (proc-tipo tipos tipo-cuerpo)))))
+
+(define type-of-application
+  (lambda (rator-type rand-types rator rands exp)
+    (if (sin-retorno? rator-type)
+        rator-type
+        (cases tipo rator-type
+          (proc-tipo (arg-types result-type)
+            (if (= (length arg-types) (length rand-types))
+                (begin
+                  (for-each (lambda (encontrado esperado rand)
+                              (check-equal-type! encontrado esperado rand))
+                            rand-types arg-types rands)
+                  result-type)
+                (eopl:error 'type-of-expression
+                            "En apply se esperaban ~a argumentos y llegaron ~a en: ~a"
+                            (length arg-types) (length rand-types) (unparse-expresion exp))))
+          (else (eopl:error 'type-of-expression
+                            "En apply se esperaba un procedimiento y se encontro ~a en: ~a"
+                            (type-to-external-form rator-type) (unparse-expresion exp)))))))
+
+;; el tipo declarado de cada funcion entra al ambiente antes de chequear los
+;; cuerpos, y por eso una funcion puede llamarse a si misma
+(define type-of-letrec-exp
+  (lambda (tipos-ret procnames idss tiposs cuerpos body tenv)
+    (let ((tenv-for-body
+           (extend-tenv procnames (map proc-tipo tiposs tipos-ret) tenv)))
+      (begin
+        (for-each
+         (lambda (ids tipos cuerpo tipo-ret)
+           (check-equal-type!
+            (type-of-expression cuerpo (extend-tenv ids tipos tenv-for-body))
+            tipo-ret
+            cuerpo))
+         idss tiposs cuerpos tipos-ret)
+        (type-of-expression body tenv-for-body)))))
+
+(define type-of-new-exp
+  (lambda (nombre ids rands exp tenv)
+    (let ((declarado (buscar-registro nombre))
+          (rand-types (types-of-expressions rands tenv)))
+      (begin
+        (verificar-campos nombre (cadr declarado) ids)
+        (for-each (lambda (id encontrado rand)
+                    (check-equal-type!
+                     encontrado
+                     (list-ref (caddr declarado) (indice-de id (cadr declarado) 0))
+                     rand))
+                  ids rand-types rands)
+        (registro-tipo nombre)))))
+
+(define type-of-field-exp
+  (lambda (e id exp tenv)
+    (let ((t (type-of-expression e tenv)))
+      (if (sin-retorno? t)
+          t
+          (cases tipo t
+            (registro-tipo (nombre)
+              (let ((declarado (buscar-registro nombre)))
+                (if (memq id (cadr declarado))
+                    (list-ref (caddr declarado) (indice-de id (cadr declarado) 0))
+                    (eopl:error 'type-of-expression
+                                "El registro ~s no tiene el campo ~s en: ~a"
+                                nombre id (unparse-expresion exp)))))
+            (else (eopl:error 'type-of-expression
+                              "En field se esperaba un registro y se encontro ~a en: ~a"
+                              (type-to-external-form t) (unparse-expresion exp))))))))
+
+;; ---------- tipos de las primitivas ----------
+(define exigir-n-operandos
+  (lambda (n rand-types exp)
+    (if (= (length rand-types) n)
+        #t
+        (eopl:error 'type-of-primitive
+                    "Se esperaban ~a operandos y llegaron ~a en: ~a"
+                    n (length rand-types) (unparse-expresion exp)))))
+
+;; dos operandos del mismo tipo numerico; devuelve ese tipo
+(define tipo-aritmetico
+  (lambda (rand-types exp)
+    (begin
+      (exigir-n-operandos 2 rand-types exp)
+      (check-equal-type! (cadr rand-types) (car rand-types) exp)
+      (let ((t (if (sin-retorno? (car rand-types)) (cadr rand-types) (car rand-types))))
+        (cond
+          ((sin-retorno? t) (int-tipo))
+          ((or (equal? t (int-tipo)) (equal? t (float-tipo))) t)
+          (else (eopl:error 'type-of-primitive
+                            "Se esperaba int o float y se encontro ~a en: ~a"
+                            (type-to-external-form t) (unparse-expresion exp))))))))
+
+;; n operandos bool; devuelve bool
+(define tipo-booleano
+  (lambda (n rand-types exp)
+    (begin
+      (exigir-n-operandos n rand-types exp)
+      (for-each (lambda (t) (check-equal-type! t (bool-tipo) exp)) rand-types)
+      (bool-tipo))))
+
+(define type-of-primitive
+  (lambda (prim rand-types exp)
+    (cases primitiva prim
+      (suma-prim () (tipo-aritmetico rand-types exp))
+      (resta-prim () (tipo-aritmetico rand-types exp))
+      (mult-prim () (tipo-aritmetico rand-types exp))
+      (div-prim () (tipo-aritmetico rand-types exp))
+      ;; % solo acepta enteros
+      (mod-prim ()
+        (begin
+          (exigir-n-operandos 2 rand-types exp)
+          (check-equal-type! (car rand-types) (int-tipo) exp)
+          (check-equal-type! (cadr rand-types) (int-tipo) exp)
+          (int-tipo)))
+      (mayor-prim () (begin (tipo-aritmetico rand-types exp) (bool-tipo)))
+      (menor-prim () (begin (tipo-aritmetico rand-types exp) (bool-tipo)))
+      (mayor-igual-prim () (begin (tipo-aritmetico rand-types exp) (bool-tipo)))
+      (menor-igual-prim () (begin (tipo-aritmetico rand-types exp) (bool-tipo)))
+      (igual-prim ()
+        (begin
+          (exigir-n-operandos 2 rand-types exp)
+          (check-equal-type! (cadr rand-types) (car rand-types) exp)
+          (bool-tipo)))
+      (diferente-prim ()
+        (begin
+          (exigir-n-operandos 2 rand-types exp)
+          (check-equal-type! (cadr rand-types) (car rand-types) exp)
+          (bool-tipo)))
+      (and-prim () (tipo-booleano 2 rand-types exp))
+      (or-prim () (tipo-booleano 2 rand-types exp))
+      (not-prim () (tipo-booleano 1 rand-types exp))
+      (concat-prim ()
+        (begin
+          (for-each (lambda (t) (check-equal-type! t (string-tipo) exp)) rand-types)
+          (string-tipo)))
+      (length-prim ()
+        (begin
+          (exigir-n-operandos 1 rand-types exp)
+          (check-equal-type! (car rand-types) (string-tipo) exp)
+          (int-tipo)))
+      (to-string-prim ()
+        (begin
+          (exigir-n-operandos 1 rand-types exp)
+          (string-tipo)))
+      (to-number-prim ()
+        (begin
+          (exigir-n-operandos 1 rand-types exp)
+          (check-equal-type! (car rand-types) (string-tipo) exp)
+          (int-tipo)))
+      (print-prim ()
+        (begin
+          (exigir-n-operandos 1 rand-types exp)
+          (unit-tipo))))))
+
 
 ;;; ==========================================================
 ;;; 8. Interpretador
