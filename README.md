@@ -20,9 +20,8 @@ pierde el 20 %; quien no aparezca aquí no cuenta como parte del grupo.
 | Nombre completo | Código | Correo institucional |
 |---|---|---|
 | Juan Felipe Aristizabal | 2459364-3743 | juan.felipe.aristizabal@correounivalle.edu.co |
-| Aura Maria Pelaez Luna  | 2459422-3743 | aura.pelaez@correounivalle.edu.co|
-| Valentina Valencia Lopez | 2459626-3743 | valentina.valencia.lopez@correounivalle.edu.co|
-| | | |
+| Aura Maria Pelaez Luna | 2459422-3743 | aura.pelaez@correounivalle.edu.co |
+| Valentina Valencia Lopez | 2459626-3743 | valentina.valencia.lopez@correounivalle.edu.co |
 
 ## Entregas
 
@@ -60,25 +59,36 @@ del repositorio en cada fecha.
 
 ```
 interprete-txlang.rkt        el interpretador, en nueve secciones
-pruebas-txlang.rkt           la batería de pruebas del grupo
+pruebas-txlang.rkt           la batería de pruebas del grupo (94 pruebas)
 ejemplos-anexo.rkt           los diez programas del anexo del enunciado
-docs/informe-correccion.md   se llena la plantilla (entrega final)
-docs/informe-ast.md          se llena la plantilla (entrega final)
+docs/informe-correccion.md   análisis de corrección e invariante de la transacción
+docs/informe-ast.md          léxico, gramática, árboles en Mermaid y trazas
 ```
 
-`interprete-txlang.rkt` trae el andamiaje mínimo para que las baterías
-corran: una gramática con un solo literal y la interfaz que usan las pruebas
-(`scan&parse`, `unparse`, `correr`, `tipo-del-programa`). Las nueve secciones
-están marcadas y en el orden en que se construye un interpretador; el grupo
-las llena siguiendo el enunciado. Si hacen falta funciones auxiliares, van
-en el mismo archivo. Las plantillas de `docs/` se llenan en el mismo
-archivo, reemplazando los marcadores `{{...}}` y sin quitar las secciones.
+`interprete-txlang.rkt` va en nueve secciones, en el orden en que se
+construye un interpretador:
+
+| Sección | Contenido |
+|---|---|
+| 1. Especificación léxica | enteros y flotantes (con signo), cadenas, caracteres, identificadores y los dos tipos de comentario |
+| 2. Especificación gramatical | gramática SLLGEN completa y `scan&parse` |
+| 3. Unparse | del árbol de sintaxis abstracta al texto |
+| 4. TAD ambiente | ambiente vacío, extendido y recursivo (para `letrec`) |
+| 5. TAD almacén | `newref`, `deref`, `setref!` y la pila de transacciones que permite confirmar o revertir un bloque `atomic` |
+| 6. Valores expresados | clausuras, registros, la señal de `abort` y `valor->texto` |
+| 7. Chequeador de tipos | `type-of-expression` con ambiente de tipos; un programa mal tipado no se evalúa |
+| 8. Interpretador | `value-of`, `atomic`/`abort`, `new`/`field` y las primitivas |
+| 9. Interfaz | `interpretar` y `correr`, que usan las baterías |
+
+Además de la interfaz que piden las pruebas (`scan&parse`, `unparse`,
+`correr`, `tipo-del-programa`), el archivo exporta todas sus definiciones con
+`provide`.
 
 ## Cómo se corre
 
 ```bash
-racket pruebas-txlang.rkt     # la batería del grupo
-racket ejemplos-anexo.rkt     # los diez ejemplos del enunciado
+racket pruebas-txlang.rkt     # la batería del grupo: 94 pasadas, 0 fallidas
+racket ejemplos-anexo.rkt     # los diez ejemplos del enunciado: 10 de 10
 ```
 
 También desde DrRacket, abriendo cualquiera de los dos archivos y
@@ -88,4 +98,6 @@ ejecutándolo. Para probar un programa suelto:
 (require "interprete-txlang.rkt")
 (correr "let c = ref(0) in begin set c := 5; deref(c) end end")
 (unparse (scan&parse "if true then 1 else 2 end"))
+(tipo-del-programa "proc (x: int) x end")      ; "(int -> int)"
+(correr "atomic begin print(\"hola\"); abort(\"x\") end onfail (m) m end")
 ```

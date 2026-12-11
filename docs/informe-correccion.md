@@ -794,49 +794,354 @@ cabeza está en $l_2$ se sigue con la cola; si no, se devuelve la cabeza).
 
 ---
 
-## 3. Propiedades adicionales (si aplica)
+## 3. Propiedades adicionales
 
-Incluya en esta sección cualquier propiedad adicional que el
-enunciado exija demostrar, por ejemplo:
+### 3.1 Sombra en los ambientes
 
-- **Shadowing de ambientes** (`apply-env`): la ligadura más reciente
-  tiene prioridad sobre las anteriores.
-- **Secuencialidad de `let*`**: cada ligadura se evalúa en un
-  ambiente que incluye las anteriores.
-- **Equivalencia semántica** entre dos implementaciones (por ejemplo,
-  representación basada en listas vs. basada en procedimientos de un
-  mismo TAD).
-- **Invariante del almacén**: si $\sigma' = \text{setref!}(\sigma, \ell, v)$,
-  entonces $\sigma'(\ell) = v$ y $\sigma'(\ell') = \sigma(\ell')$ para todo
-  $\ell' \neq \ell$. La operación que reserva una celda es la única que
-  cambia la longitud del almacén.
-- **Invariante de la transacción**: sea $\sigma_0$ el almacén al entrar a
-  un bloque `atomic` y $\sigma$ el almacén en el momento de abortar. Si
-  el registro de la transacción guarda, para cada celda $\ell$ escrita
-  dentro del bloque, el valor $\sigma_0(\ell)$ que tenía al entrar, y la
-  longitud $|\sigma_0|$, entonces revertir devuelve exactamente
-  $\sigma_0$: las celdas registradas recuperan su valor, las que no se
-  escribieron nunca cambiaron, y las creadas adentro (posiciones
-  $\geq |\sigma_0|$) desaparecen. Demostrar por inducción sobre el
-  número de escrituras del bloque, y tratar aparte el caso de una
-  transacción hija que confirmó antes de que la padre abortara.
-- **Paso por referencia**: el parámetro queda ligado a la misma
-  referencia del argumento, de modo que una escritura dentro del
-  procedimiento se observa fuera. Contrastar con el paso por valor
-  sobre el mismo programa.
-- **Solidez de un chequeador de tipos**: si $\Gamma \vdash e : t$ y el
-  ambiente de valores $\rho$ concuerda con el ambiente de tipos
-  $\Gamma$, entonces $\text{value-of}(e, \rho)$ es un valor de tipo
-  $t$. Precisar primero qué significa la concordancia entre $\rho$ y
-  $\Gamma$.
+**Propiedad.** Para todo ambiente $\rho$, nombre $x$ y valores $v, w$:
 
-Cada propiedad debe enunciarse formalmente y demostrarse con el
-mismo rigor que las funciones anteriores.
+$$
+\text{apply-env}\big([x = v]\,([x = w]\,\rho),\ x\big) = v .
+$$
+
+**Demostración.** Por 2.3, `apply-env` revisa el marco $[x = v]$ antes que
+`old-env` y encuentra $x$ en su primera posición, así que devuelve $v$ sin
+llegar al marco $[x = w]$. Las pruebas `let: las ligaduras no se ven entre si`
+y el ejemplo 2 del informe de AST lo verifican.
+
+### 3.2 Invariante del almacén
+
+**Propiedad.** Si $\sigma' = \text{setref!}(\sigma, \ell, v)$ con
+$\ell < |\sigma|$, entonces $\sigma'(\ell) = v$, $\sigma'(\ell') = \sigma(\ell')$
+para todo $\ell' \ne \ell$, y $|\sigma'| = |\sigma|$. Además, `newref` es la
+única operación del intérprete que **aumenta** la longitud del almacén, y
+`revertir-transaccion` la única que la **disminuye**.
+
+**Demostración.** La primera parte es la corrección de `reemplazar-celda`
+(2.4), que preserva la longitud porque reconstruye la lista elemento por
+elemento. Para la segunda basta revisar el código: las únicas asignaciones
+`(set! el-almacen …)` están en `initialize-store!` (al empezar cada programa),
+`newref` (agrega una celda), `setref!` y `restaurar-celdas` (reemplazan, misma
+longitud) y `revertir-transaccion` (corta a $k$).
+
+### 3.3 Invariante de la transacción
+
+**Teorema.** Sea $\sigma_0$ el almacén al abrir una transacción
+$T = (k, A)$ con $k = |\sigma_0|$, y sea $\sigma$ el almacén en el momento de
+revertirla. Entonces revertir deja exactamente $\sigma_0$:
+
+$$
+\text{revertir}(\sigma, T) = \sigma_0 .
+$$
+
+Para demostrarlo usamos el siguiente invariante $\mathcal{I}(\sigma, A)$, que
+debe valer **en todo momento** mientras $T$ sea la cima de la pila:
+
+1. $|\sigma| \ge k$;
+2. para todo $(\ell . a) \in A$: $\ell < k$ y $a = \sigma_0(\ell)$, y cada
+   $\ell$ aparece una sola vez en $A$;
+3. para todo $\ell < k$ con $\ell \notin \text{dom}(A)$: $\sigma(\ell) = \sigma_0(\ell)$.
+
+**Lema (el invariante se mantiene).** Por inducción sobre el número de
+operaciones del almacén ejecutadas desde que se abrió $T$:
+
+- **Caso base** (cero operaciones): $\sigma = \sigma_0$ y $A = ()$. (1) vale
+  porque $|\sigma_0| = k$; (2) vale porque $A$ es vacía; (3) vale porque
+  $\sigma = \sigma_0$.
+- **Paso `newref`:** $\sigma$ crece en una celda, de posición $|\sigma| \ge k$.
+  Las celdas $< k$ y $A$ no cambian, así que (1), (2) y (3) siguen valiendo.
+- **Paso `setref!` en $\ell \ge k$:** `anotar-escritura` no anota (2.5) y solo
+  cambia una celda $\ge k$, que no aparece en (2) ni en (3).
+- **Paso `setref!` en $\ell < k$ con $\ell \in \text{dom}(A)$:** no se anota
+  y $\ell$ deja de cumplir (3), pero (3) solo habla de celdas **no** anotadas.
+  (2) sigue valiendo porque $A$ no cambia.
+- **Paso `setref!` en $\ell < k$ con $\ell \notin \text{dom}(A)$:** antes de
+  escribir, por (3), $\sigma(\ell) = \sigma_0(\ell)$. `anotar-escritura` agrega
+  $(\ell . \sigma(\ell)) = (\ell . \sigma_0(\ell))$, que cumple (2), y $\ell$ ya
+  no es una celda no anotada, así que (3) no se ve afectado por la escritura.
+- **Paso: una transacción hija $H$ se abre y se cierra.** Mientras $H$ está
+  abierta, $T$ no es la cima; hay que mostrar que al cerrarse $H$ el invariante
+  de $T$ vuelve a valer.
+  - *Si $H$ revierte:* por este mismo teorema aplicado a $H$ (inducción sobre la
+    profundidad de anidamiento), el almacén vuelve al que había al abrir $H$, en
+    el cual valía $\mathcal{I}$ para $T$. $A$ no cambió, porque $H$ anotaba en
+    su propia lista.
+  - *Si $H$ confirma:* sea $\sigma_H$ el almacén al abrir $H$ (donde valía
+    $\mathcal{I}(\sigma_H, A)$) y $\sigma$ el almacén al confirmar. Por el
+    invariante de $H$, toda celda $\ell < |\sigma_H|$ que cambió entre
+    $\sigma_H$ y $\sigma$ está en $A_H$ con su valor $\sigma_H(\ell)$.
+    `agregar-anteriores` (2.7) pasa a $A$ las anotaciones $(\ell . a)$ de $A_H$
+    con $\ell < k$ y $\ell \notin \text{dom}(A)$. Para ellas, por (3) en
+    $\sigma_H$, $a = \sigma_H(\ell) = \sigma_0(\ell)$, así que cumplen (2). Las
+    celdas $< k$ que siguen sin anotar en $A$ no las escribió $H$ (si las
+    hubiera escrito estarían en $A_H$ y se habrían pasado), así que conservan su
+    valor $\sigma_H(\ell) = \sigma_0(\ell)$: (3) vale. (1) vale porque el
+    almacén no se acorta al confirmar.
+
+**Demostración del teorema.** Al revertir, el invariante vale. Sea
+$\sigma' = \text{revertir}(\sigma, T)$. Por 2.6, $|\sigma'| = k = |\sigma_0|$
+(usando (1), $\sigma$ tiene al menos $k$ celdas y se corta a $k$). Para cada
+$\ell < k$:
+
+- si $\ell \in \text{dom}(A)$, `restaurar-celdas` escribe su anotación y, por
+  (2), $\sigma'(\ell) = \sigma_0(\ell)$;
+- si $\ell \notin \text{dom}(A)$, no se toca y, por (3),
+  $\sigma'(\ell) = \sigma(\ell) = \sigma_0(\ell)$.
+
+Las celdas con $\ell \ge k$, que se crearon dentro, desaparecen con el corte.
+Por lo tanto $\sigma' = \sigma_0$. $\blacksquare$
+
+**Sobre el orden de restauración.** El enunciado describe la reversión «en
+orden inverso al de las escrituras». En esta implementación el orden no altera
+el resultado, porque cada celda aparece **una sola vez** en $A$ (punto 2) con su
+valor de **antes de la primera** escritura. Restaurar en cualquier orden da el
+mismo almacén, y en particular el mismo que restaurar en orden inverso.
+
+**Consecuencia: ninguna referencia válida apunta a una celda descartada.** Una
+referencia a una celda creada dentro del bloque solo puede salir del cuerpo de
+tres maneras:
+
+- **como valor del cuerpo:** imposible, porque el cuerpo abortó;
+- **guardada en una celda que ya existía:** esa celda se restaura a su valor de
+  entrada;
+- **por el mensaje de `abort`:** imposible, porque es una cadena.
+
+La prueba `una celda creada dentro se descarta` lo comprueba.
+
+### 3.4 Efectos reversibles y efectos irreversibles
+
+Un efecto es **reversible** si queda registrado en el estado que la transacción
+controla, el almacén, e **irreversible** si sale del intérprete.
+
+- **Reversibles:** `set` (y, a través de él, la escritura de un campo `ref` de
+  un registro) y `ref`. El Teorema 3.3 garantiza que los deshace un aborto.
+- **Irreversibles:** `print`. Escribe en la consola con `display`, que no forma
+  parte de `el-almacen`, así que `revertir-transaccion` no puede deshacerlo; lo
+  que ya se imprimió quedó impreso. Por ejemplo,
+  `atomic begin print("visible"); abort("x") end onfail (m) 0 end` imprime
+  `visible` y vale `0`.
+- **Tampoco se revierten** los errores de ejecución (`eopl:error`), que detienen
+  el programa: no son abortos del lenguaje y no los atrapa ningún `atomic`.
+
+### 3.5 Valores denotados = valores expresados (contraste con EOPL 4.2)
+
+En TxLang-UV el ambiente liga cada identificador directamente a un **valor
+expresado**: $\text{DenVal} = \text{ExpVal}$. En EOPL 4.2 (IMPLICIT-REFS), en
+cambio, $\text{DenVal} = \text{Ref}(\text{ExpVal})$: toda variable es una
+celda y `set x = e` cambia la variable.
+
+| | EOPL 4.2 (referencias implícitas) | TxLang-UV |
+|---|---|---|
+| Qué guarda el ambiente | una referencia por variable | el valor |
+| Cómo se muta | `set x = e` sobre la variable | `set r := e` sobre una celda explícita |
+| Leer una variable | `deref(apply-env(ρ, x))` | `apply-env(ρ, x)` |
+| Celdas que se crean | una por cada ligadura | solo las de `ref(E)` |
+
+**Justificación.** Primero, **la reversión es más sencilla y más barata**: la
+transacción solo tiene que vigilar las celdas que el programa pidió con `ref`, no
+una celda por cada `let`, cada parámetro y cada iteración. Segundo, **el
+chequeador es más preciso**: el tipo `ref(T)` dice explícitamente qué es mutable,
+y un `int` nunca cambia. Tercero, **el razonamiento es local**: si $x$ no es una
+referencia, su valor es el mismo en todo su alcance, y esto es lo que hace
+válidas las demostraciones por sustitución de la sección 2. El costo es que la
+mutación se escribe a mano (`deref`/`set`), que es justo lo que el enunciado
+pide.
+
+### 3.6 Paso por referencia (contraste con EOPL 4.3)
+
+**Propiedad.** Si $r$ es `(a-ref ℓ)` y se aplica `proc (x: ref(T)) set x := e end`
+a $r$, entonces después de la aplicación $\sigma(\ell)$ es el valor de $e$, y
+quien llamó lo observa con `deref(r)`.
+
+**Demostración.** Por 2.11, el parámetro queda ligado al **mismo valor**
+`(a-ref ℓ)`; `set x := e` escribe en la posición $\ell$ (2.4), que es la misma
+celda que ve quien llamó. El ejemplo 7 del anexo (dos llamadas a `duplicar`
+dejan la celda en 40) lo confirma.
+
+**Contraste.**
+
+- **Paso por valor** (lo que hace TxLang-UV con todo lo que no es `ref`):
+  `proc (x: int) …` recibe una copia del valor; como `x` no es una celda, el
+  procedimiento no puede cambiar nada de quien llama.
+- **Paso por referencia de EOPL 4.3 (CALL-BY-REFERENCE):** si el argumento es
+  una variable, el parámetro se liga a **la misma referencia** de esa variable,
+  de forma **implícita**: `set x = …` dentro del procedimiento cambia la
+  variable de quien llama, sin que el programa lo indique.
+- **TxLang-UV** consigue el mismo efecto observable pero de forma **explícita**:
+  quien llama decide pasar una referencia (`ref(int)` en el tipo del parámetro),
+  y el chequeador lo hace visible. No hace falta una forma sintáctica aparte ni
+  distinguir argumentos que son variables de los que son expresiones.
+
+### 3.7 Reglas de tipos
+
+Notación: $\Gamma \vdash e : t$ se lee «en el ambiente de tipos $\Gamma$, la
+expresión $e$ tiene tipo $t$». $\bot$ es el tipo de `abort` (`sin-retorno` en
+el código) y $t \approx t'$ significa $t = t'$, $t = \bot$ o $t' = \bot$, que es
+exactamente la comparación de `check-equal-type!`. $\Delta$ es el conjunto de
+declaraciones de registro.
+
+**Literales, variables y almacén:**
+
+$$
+\frac{}{\Gamma \vdash n : \texttt{int}} \qquad
+\frac{}{\Gamma \vdash f : \texttt{float}} \qquad
+\frac{}{\Gamma \vdash s : \texttt{string}} \qquad
+\frac{}{\Gamma \vdash \texttt{true} : \texttt{bool}} \qquad
+\frac{}{\Gamma \vdash \texttt{unit} : \texttt{unit}} \qquad
+\frac{\Gamma(x) = t}{\Gamma \vdash x : t}
+$$
+
+$$
+\frac{\Gamma \vdash e : t}{\Gamma \vdash \texttt{ref}(e) : \texttt{ref}(t)} \qquad
+\frac{\Gamma \vdash e : \texttt{ref}(t)}{\Gamma \vdash \texttt{deref}(e) : t} \qquad
+\frac{\Gamma \vdash e_1 : \texttt{ref}(t) \quad \Gamma \vdash e_2 : t' \quad t' \approx t}
+     {\Gamma \vdash \texttt{set}\ e_1 := e_2 : \texttt{unit}}
+$$
+
+**`let`, `begin`, `if` y `while`:**
+
+$$
+\frac{\Gamma \vdash e_i : t_i \ (1 \le i \le n) \qquad \Gamma[x_1 \mapsto t_1, \ldots, x_n \mapsto t_n] \vdash b : t}
+     {\Gamma \vdash \texttt{let}\ x_1 = e_1, \ldots, x_n = e_n\ \texttt{in}\ b\ \texttt{end} : t}
+\qquad
+\frac{\Gamma \vdash e_i : t_i \ (1 \le i \le n)}{\Gamma \vdash \texttt{begin}\ e_1; \ldots; e_n\ \texttt{end} : t_n}
+$$
+
+$$
+\frac{\Gamma \vdash p_i : t_{p_i},\ t_{p_i} \approx \texttt{bool} \quad \Gamma \vdash r_i : t_i \quad \Gamma \vdash s : t_s \quad t_0 \approx \cdots \approx t_n \approx t_s}
+     {\Gamma \vdash \texttt{if}\ p_0\ \texttt{then}\ r_0\ \texttt{elif} \ldots \texttt{else}\ s\ \texttt{end} : \text{común}(t_0, \ldots, t_n, t_s)}
+\qquad
+\frac{\Gamma \vdash c : t_c,\ t_c \approx \texttt{bool} \quad \Gamma \vdash b : t}
+     {\Gamma \vdash \texttt{while}\ c\ \texttt{do}\ b\ \texttt{end} : \texttt{unit}}
+$$
+
+donde $\text{común}$ devuelve el tipo que no es $\bot$ (es `tipo-comun`).
+
+**Procedimientos:**
+
+$$
+\frac{\Gamma[x_1 \mapsto t_1, \ldots, x_n \mapsto t_n] \vdash b : t \qquad t \ne \bot}
+     {\Gamma \vdash \texttt{proc}\,(x_1 : t_1, \ldots, x_n : t_n)\ b\ \texttt{end} : (t_1, \ldots, t_n \to t)}
+$$
+
+$$
+\frac{\Gamma \vdash f : (t_1, \ldots, t_n \to t) \qquad \Gamma \vdash a_i : t_i' ,\ t_i' \approx t_i \ (1 \le i \le n)}
+     {\Gamma \vdash \texttt{apply}\ f\,(a_1, \ldots, a_n) : t}
+$$
+
+$$
+\frac{\Gamma' = \Gamma[f_j \mapsto (\vec{t}_j \to r_j)]_{j=1}^{k} \qquad
+      \Gamma'[\vec{x}_j \mapsto \vec{t}_j] \vdash B_j : r_j' ,\ r_j' \approx r_j \ (1 \le j \le k) \qquad
+      \Gamma' \vdash b : t}
+     {\Gamma \vdash \texttt{letrec}\ r_1\, f_1(\vec{x}_1 : \vec{t}_1) = B_1 \ldots\ \texttt{in}\ b\ \texttt{end} : t}
+$$
+
+En `letrec`, el tipo declarado de **todas** las funciones entra a $\Gamma'$
+antes de chequear los cuerpos: por eso una función puede llamarse a sí misma y
+a las demás.
+
+**Transacciones:**
+
+$$
+\frac{\Gamma \vdash b : t \qquad \Gamma[m \mapsto \texttt{string}] \vdash h : t' \qquad t \approx t'}
+     {\Gamma \vdash \texttt{atomic}\ b\ \texttt{onfail}\,(m)\ h\ \texttt{end} : \text{común}(t, t')}
+\qquad
+\frac{\Gamma \vdash e : t,\ t \approx \texttt{string}}{\Gamma \vdash \texttt{abort}(e) : \bot}
+$$
+
+**Registros**, con
+$\Delta(R) = (c_1 : t_1, \ldots, c_n : t_n)$:
+
+$$
+\frac{\{d_1, \ldots, d_n\} = \{c_1, \ldots, c_n\} \text{ sin repetidos} \qquad \Gamma \vdash e_i : t_i',\ t_i' \approx t_{\pi(i)}}
+     {\Gamma \vdash \texttt{new}\ R\ \{\, d_1 = e_1, \ldots, d_n = e_n \,\} : R}
+\qquad
+\frac{\Gamma \vdash e : R \qquad (c : t) \in \Delta(R)}{\Gamma \vdash \texttt{field}(e, c) : t}
+$$
+
+donde $\pi(i)$ es la posición del campo $d_i$ en la declaración.
+
+**Primitivas** ($\tau \in \{\texttt{int}, \texttt{float}\}$):
+
+$$
+\frac{\Gamma \vdash e_1 : \tau \quad \Gamma \vdash e_2 : \tau}{\Gamma \vdash \oplus(e_1, e_2) : \tau}\ \ \oplus \in \{+,-,*,/\}
+\qquad
+\frac{\Gamma \vdash e_1 : \texttt{int} \quad \Gamma \vdash e_2 : \texttt{int}}{\Gamma \vdash \%(e_1, e_2) : \texttt{int}}
+\qquad
+\frac{\Gamma \vdash e_1 : \tau \quad \Gamma \vdash e_2 : \tau}{\Gamma \vdash \lessgtr(e_1, e_2) : \texttt{bool}}
+$$
+
+$$
+\frac{\Gamma \vdash e_1 : t \quad \Gamma \vdash e_2 : t}{\Gamma \vdash {==}(e_1, e_2) : \texttt{bool}}
+\qquad
+\frac{\Gamma \vdash e_i : \texttt{bool}}{\Gamma \vdash \texttt{and}(e_1, e_2) : \texttt{bool}}
+\qquad
+\frac{\Gamma \vdash e_i : \texttt{string}}{\Gamma \vdash \texttt{concat}(e_1, \ldots) : \texttt{string}}
+$$
+
+$$
+\frac{\Gamma \vdash e : \texttt{string}}{\Gamma \vdash \texttt{length}(e) : \texttt{int}}
+\qquad
+\frac{\Gamma \vdash e : t}{\Gamma \vdash \texttt{to-string}(e) : \texttt{string}}
+\qquad
+\frac{\Gamma \vdash e : \texttt{string}}{\Gamma \vdash \texttt{to-number}(e) : \texttt{int}}
+\qquad
+\frac{\Gamma \vdash e : t}{\Gamma \vdash \texttt{print}(e) : \texttt{unit}}
+$$
+
+con las mismas reglas para `!=` que para `==`, para `or` que para `and`, y
+`not` con un operando `bool`. En las reglas de primitivas, un operando de tipo
+$\bot$ también se acepta, igual que en `check-equal-type!`.
+
+**Programa:**
+$\vdash \texttt{record} \ldots\ e : t$ si las declaraciones no repiten nombres y
+$[\,] \vdash e : t$. Si alguna premisa falla, el chequeador reporta el primer
+error con «Se esperaba $t$ y se encontro $t'$ en: $e$» y el programa **no se
+evalúa** (prueba `un programa mal tipado no se evalua`).
+
+**Solidez (enunciado y argumento).** Decimos que un ambiente de valores $\rho$
+**concuerda** con $\Gamma$ (bajo un almacén $\sigma$) si para cada
+$x \in \text{dom}(\Gamma)$, $\rho(x)$ es un valor de tipo $\Gamma(x)$. Que un
+valor $v$ tenga tipo $t$ significa lo siguiente:
+
+- un entero tiene tipo `int` y un flotante tipo `float`;
+- una referencia `(a-ref ℓ)` tiene tipo `ref(t)` si $\sigma(\ell)$ tiene tipo
+  $t$;
+- una clausura tiene tipo $(\vec{t} \to t)$ si aplicada a argumentos de tipos
+  $\vec{t}$ da un valor de tipo $t$ (cuando termina);
+- un registro `(un-registro R …)` tiene tipo $R$.
+
+**Afirmación.** Si $\Gamma \vdash e : t$ con $t \ne \bot$, $\rho$ concuerda con
+$\Gamma$ y todas las celdas de $\sigma$ tienen el tipo con que se crearon,
+entonces, si `value-of(e, ρ)` termina normalmente, su valor tiene tipo $t$ y el
+almacén sigue cumpliendo esa condición.
+
+El argumento es por inducción sobre la derivación, regla por regla:
+
+- `ref` crea una celda de tipo $t$;
+- `set` escribe en una celda `ref(t)` un valor de tipo $t$, así que la
+  condición del almacén se mantiene;
+- `apply` extiende el ambiente de la clausura con argumentos de los tipos
+  declarados, así que el nuevo ambiente concuerda;
+- `atomic` devuelve un valor del cuerpo o del manejador, que tienen el mismo
+  tipo, y si revierte, el almacén vuelve a $\sigma_0$ (Teorema 3.3), que cumplía
+  la condición.
+
+Las únicas formas de no terminar normalmente son un `abort` que atrapa un
+`atomic` (y entonces el valor es el del manejador), un `abort` fuera de todo
+bloque, la división por cero, `to-number` con una cadena que no es un entero, o
+un ciclo infinito. Ninguno produce un valor del tipo equivocado. Por eso las
+verificaciones dinámicas de `value-of` (`como-referencia`, `exigir-booleano`,
+`dos-numeros`…) nunca fallan en un programa bien tipado: quedan como una segunda
+red de seguridad.
 
 ---
 
 ## 4. Referencias
 
 - Friedman, D. P., & Wand, M. *Essentials of Programming Languages*,
-  3.ª ed., MIT Press, 2008. Secciones {{…}}.
-- {{Otras referencias que hayan consultado.}}
+  3.ª ed., MIT Press, 2008. Secciones 1.2 y 1.3 (inducción estructural),
+  3.2–3.4 (ambientes, `proc`, `letrec` y `extend-env-rec`), 4.2 (EXPLICIT-REFS
+  e IMPLICIT-REFS), 4.3 (paso por valor y por referencia), 5.4 (excepciones) y
+  7.3 (chequeador de tipos).
+- Enunciado del proyecto final TxLang-UV, FLP 2026-2, Universidad del Valle.
