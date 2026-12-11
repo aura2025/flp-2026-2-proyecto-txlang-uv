@@ -97,6 +97,7 @@
 (prueba "division entera" "/(7, 2)" "3")
 (prueba "division flotante" "/(7.0, 2.0)" "3.5")
 (prueba "modulo" "%(7, 2)" "1")
+(prueba "modulo negativo" "%(-7, 2)" "-1")
 (prueba "relacional" "<(1, 2)" "true")
 (prueba "mayor o igual" ">=(2, 2)" "true")
 (prueba "diferente" "!=(1, 2)" "true")
