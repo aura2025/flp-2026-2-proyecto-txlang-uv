@@ -1356,55 +1356,134 @@ graph TD
 
 ---
 
-## 3. Traza de evaluación (si la pide el enunciado)
+## 3. Trazas de evaluación
 
-> Si el enunciado incluye un ejercicio de traza de evaluación
-> (típicamente en la notación $\textit{value-of}$ de EOPL), complete
-> esta sección. Cada paso debe mostrar la expresión evaluada, el
-> ambiente y el resultado intermedio.
+### 3.1 Alcance léxico: una clausura recuerda su ambiente
 
 **Expresión a evaluar:**
 
 ```scheme
-{{expresión}}
+let x = 10 in
+  let f = proc (y: int) +(x, y) end in
+    let x = 100 in
+      apply f (1)
+    end
+  end
+end
 ```
 
-**Ambiente inicial:** $\rho_0 = [\,x = v_1,\ y = v_2,\ \ldots\,]$.
+**Ambiente inicial:** $\rho_0 = [\,]$ (`ambiente-vacio`).
 
 **Pasos de la traza:**
 
-1. $\text{value-of}(\{{\text{expr}}\},\, \rho_0)$
-2. $\quad \rightarrow \ldots$
-3. $\quad \rightarrow \{{\text{resultado final}}\}$
+1. $\text{value-of}(\texttt{let x = 10 in}\ldots,\ \rho_0)$: se evalúa `10` en $\rho_0$ y se extiende: $\rho_1 = [x = 10]\,\rho_0$.
+2. $\quad \rightarrow \text{value-of}(\texttt{let f = proc}\ldots,\ \rho_1)$: el `proc-exp` se evalúa en $\rho_1$ y produce la clausura $\langle (y),\ \texttt{+(x, y)},\ \rho_1\rangle$. Se extiende: $\rho_2 = [f = \langle (y), \texttt{+(x, y)}, \rho_1\rangle]\,\rho_1$.
+3. $\quad \rightarrow \text{value-of}(\texttt{let x = 100 in}\ldots,\ \rho_2)$: $\rho_3 = [x = 100]\,\rho_2$.
+4. $\quad \rightarrow \text{value-of}(\texttt{apply f (1)},\ \rho_3)$: $\text{apply-env}(\rho_3, f)$ no está en el primer marco y se encuentra en $\rho_2$: es la clausura. El argumento vale $1$.
+5. $\quad \rightarrow \text{aplicar-procedimiento}$: el cuerpo se evalúa en el ambiente **de la clausura** extendido, $\rho_4 = [y = 1]\,\rho_1$, y **no** en $\rho_3$.
+6. $\quad \rightarrow \text{value-of}(\texttt{+(x, y)},\ \rho_4)$: $\text{apply-env}(\rho_4, x) = 10$ (en $\rho_1$) y $\text{apply-env}(\rho_4, y) = 1$.
+7. $\quad \rightarrow 11$.
 
-**Diagrama de la cadena de ambientes** (obligatorio — usar Mermaid,
-incluir siempre el ambiente vacío al final, flechas del ambiente que
-extiende hacia el ambiente extendido):
+Si el lenguaje tuviera alcance dinámico, el cuerpo vería $x = 100$ y el
+resultado sería $101$. La prueba `alcance lexico` de `pruebas-txlang.rkt`
+verifica que da $11$.
+
+**Diagrama de la cadena de ambientes:**
 
 ```mermaid
 graph LR
-  E2[ρ_2: z=.., w=..] -->|extiende| E1[ρ_1: y=..]
-  E1 -->|extiende| E0[ρ_0: x=..]
-  E0 -->|extiende| V[empty-env]
+  E4["ρ4: y = 1"] -->|extiende| E1
+  E3["ρ3: x = 100"] -->|extiende| E2["ρ2: f = clausura (y, +(x, y), ρ1)"]
+  E2 -->|extiende| E1["ρ1: x = 10"]
+  E1 -->|extiende| V[ambiente-vacio]
   classDef empty fill:#eee,stroke:#888,color:#555;
   class V empty;
 ```
 
+### 3.2 Transacciones anidadas: la hija aborta y el padre confirma
+
+```scheme
+let a = ref(1) in
+  atomic
+    begin
+      set a := 2;
+      atomic begin set a := 3; abort("hija") end onfail (m) unit end;
+      deref(a)
+    end
+  onfail (m) 0
+  end
+end
+```
+
+Cada transacción se escribe como `(tamaño-inicial, anteriores)`; la primera de
+la pila es la del `atomic` más interno. Los estados se obtuvieron llamando al
+TAD del almacén con la misma secuencia de operaciones.
+
+| Paso | Operación | Almacén | Pila de transacciones |
+|---|---|---|---|
+| 0 | `ref(1)` | `[0: 1]` | vacía |
+| 1 | abre el padre | `[0: 1]` | `(1, ())` |
+| 2 | `set a := 2`: anota `(0 . 1)` y escribe | `[0: 2]` | `(1, ((0 . 1)))` |
+| 3 | abre la hija | `[0: 2]` | `(1, ())`, `(1, ((0 . 1)))` |
+| 4 | `set a := 3`: la hija anota `(0 . 2)` | `[0: 3]` | `(1, ((0 . 2)))`, `(1, ((0 . 1)))` |
+| 5 | `abort("hija")`: revierte la hija | `[0: 2]` | `(1, ((0 . 1)))` |
+| 6 | manejador de la hija: `unit` | `[0: 2]` | `(1, ((0 . 1)))` |
+| 7 | `deref(a)` = 2; el padre confirma | `[0: 2]` | vacía |
+
+Valor del programa: **2**. La hija deshizo solo su propia escritura (3 → 2); el
+padre siguió y confirmó la suya.
+
+### 3.3 Transacciones anidadas: la hija confirma y luego el padre aborta
+
+```scheme
+let a = ref(1), b = ref(5) in
+  begin
+    atomic
+      begin
+        set a := 2;
+        atomic begin set a := 3; set b := 6 end onfail (m) unit end;
+        abort("padre")
+      end
+    onfail (m) unit
+    end;
+    +(deref(a), deref(b))
+  end
+end
+```
+
+| Paso | Operación | Almacén | Pila de transacciones |
+|---|---|---|---|
+| 0 | `ref(1)`, `ref(5)` | `[0: 1, 1: 5]` | vacía |
+| 1 | padre: `set a := 2` | `[0: 2, 1: 5]` | `(2, ((0 . 1)))` |
+| 2 | hija: `set a := 3`, `set b := 6` | `[0: 3, 1: 6]` | `(2, ((1 . 5) (0 . 2)))`, `(2, ((0 . 1)))` |
+| 3 | la hija confirma: pasa sus anotaciones al padre | `[0: 3, 1: 6]` | `(2, ((1 . 5) (0 . 1)))` |
+| 4 | `abort("padre")`: revierte el padre | `[0: 1, 1: 5]` | vacía |
+
+Valor del programa: **6** ($1 + 5$). En el paso 3 la anotación `(0 . 2)` de la
+hija **no** se pasa, porque el padre ya tenía la celda 0 con un valor más viejo
+(`1`). La anotación `(1 . 5)` sí se pasa, porque el padre no había escrito la
+celda 1. Así, cuando el padre aborta, se deshace también lo que la hija había
+confirmado.
+
 ---
 
-## 4. Estado del almacén en una transacción (si la pide el enunciado)
-
-> Si el lenguaje tiene almacén y bloques transaccionales, incluya al
-> menos un ejemplo con el almacén dibujado en tres momentos: antes de
-> entrar al bloque, dentro de él con las escrituras hechas, y después
-> de revertir. Cada celda va con su posición y su contenido, y el
-> registro de la transacción con el valor anterior de cada celda que
-> el bloque escribió.
+## 4. Estado del almacén en una transacción
 
 **Programa:**
 
 ```text
-{{programa con un bloque atomic que aborta}}
+let a = ref(1), b = ref(2) in
+  begin
+    atomic
+      begin
+        set a := 10;
+        let n = ref(99) in abort("x") end
+      end
+    onfail (m) unit
+    end;
+    +(deref(a), deref(b))
+  end
+end
 ```
 
 **Antes de entrar al bloque:**
@@ -1412,22 +1491,22 @@ graph LR
 ```mermaid
 graph LR
   subgraph almacen_0 [Almacén al entrar]
-    c0["0: {{valor}}"]
-    c1["1: {{valor}}"]
+    c0["0: 1"]
+    c1["1: 2"]
   end
 ```
 
-**Dentro del bloque, con las escrituras hechas:**
+**Dentro del bloque, con las escrituras hechas** (justo antes del `abort`):
 
 ```mermaid
 graph LR
   subgraph almacen_1 [Almacén dentro del bloque]
-    d0["0: {{valor nuevo}}"]
-    d1["1: {{valor}}"]
-    d2["2: {{celda creada adentro}}"]
+    d0["0: 10"]
+    d1["1: 2"]
+    d2["2: 99 (creada adentro)"]
   end
-  subgraph diario [Registro de la transacción]
-    r0["0 → {{valor anterior}}"]
+  subgraph diario [Registro de la transacción: tamaño inicial 2]
+    r0["0 → 1"]
   end
   classDef nuevo fill:#fff3cd,stroke:#b8860b;
   class d0,d2 nuevo;
@@ -1438,21 +1517,28 @@ graph LR
 ```mermaid
 graph LR
   subgraph almacen_2 [Almacén tras revertir]
-    e0["0: {{valor}}"]
-    e1["1: {{valor}}"]
+    e0["0: 1"]
+    e1["1: 2"]
   end
 ```
 
-**Explicación:** {{qué escribió el bloque, qué guardó el registro, y por
-qué el almacén tras revertir es idéntico al de antes: las celdas
-escritas recuperan su valor anterior y las creadas adentro
-desaparecen.}}
+**Explicación:** al entrar, `abrir-transaccion` apila una transacción con
+`tamaño-inicial = 2`, porque había dos celdas. El `set a := 10` pasa por
+`setref!`, que llama a `anotar-escritura` **antes** de escribir: la celda 0
+existía (0 < 2) y no estaba anotada, así que se guarda `(0 . 1)`. El `ref(99)`
+crea la celda 2; no se anota, porque su posición es ≥ 2. La celda 1 nunca se
+escribe. Al llegar al `abort`, `revertir-transaccion` restaura la celda 0 a `1`
+y corta el almacén a sus primeras 2 celdas, así que la celda 2 desaparece. El
+almacén queda idéntico al de la entrada y el programa devuelve
+$1 + 2 = 3$.
 
 ---
 
 ## 5. Referencias
 
 - Friedman, D. P., & Wand, M. *Essentials of Programming Languages*,
-  3.ª ed., MIT Press, 2008. Secciones {{…}} (ASTs),
-  {{…}} (ambientes).
-- {{Otras referencias que hayan consultado.}}
+  3.ª ed., MIT Press, 2008. Secciones 2.4–2.5 (`define-datatype` y sintaxis
+  abstracta), 3.2–3.4 (ambientes, `let`, `proc` y `letrec`), 4.2 (almacén y
+  referencias explícitas), 5.4 (excepciones) y 7.3 (chequeo de tipos). Apéndice
+  B (SLLGEN).
+- Enunciado del proyecto final TxLang-UV, FLP 2026-2, Universidad del Valle.
