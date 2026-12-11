@@ -904,7 +904,9 @@
       (initialize-store!)
       (cases programa pgm
         (un-programa (decls cuerpo)
-          (value-of cuerpo (ambiente-vacio)))))))
+          (begin
+            (registrar-declaraciones decls)
+            (value-of cuerpo (ambiente-vacio))))))))
 
 ;; las cadenas y caracteres vienen con comillas desde el scanner
 (define quitar-comillas
@@ -997,6 +999,31 @@
          (eopl:error 'abort "abort fuera de un bloque atomic: ~a" mensaje))
         (else (raise (un-aborto mensaje)))))))
 
+;; ---------- registros ----------
+
+;; new: construye un registro con todos sus campos, guardados en el orden declarado
+(define evaluar-new
+  (lambda (nombre ids exps amb)
+    (let ((campos (cadr (buscar-registro nombre)))
+          (valores (evaluar-lista exps amb)))
+      (begin
+        (verificar-campos nombre campos ids)
+        (un-registro nombre campos
+                     (map (lambda (campo) (list-ref valores (indice-de campo ids 0)))
+                          campos))))))
+
+;; field: el valor del campo; error claro si el campo no existe
+(define evaluar-field
+  (lambda (e id amb)
+    (let ((valor (value-of e amb)))
+      (if (registro? valor)
+          (cases registro valor
+            (un-registro (nombre campos valores)
+              (if (memq id campos)
+                  (list-ref valores (indice-de id campos 0))
+                  (eopl:error 'field "El registro ~s no tiene el campo ~s" nombre id))))
+          (eopl:error 'field "Se esperaba un registro y se obtuvo: ~s" valor)))))
+
 (define value-of
   (lambda (exp amb)
     (cases expresion exp
@@ -1039,9 +1066,10 @@
         (evaluar-atomic body id si-falla amb))
       (abort-exp (e)
         (evaluar-abort e amb))
-      ;; new y field van con los registros
-      (else (eopl:error 'value-of
-                        "Esta construccion se implementa en la segunda entrega")))))
+      (new-exp (nombre ids exps)
+        (evaluar-new nombre ids exps amb))
+      (field-exp (e id)
+        (evaluar-field e id amb)))))
 
 ;; ---------- primitivas ----------
 
