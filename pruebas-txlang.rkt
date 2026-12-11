@@ -66,6 +66,29 @@
     (let ((una (unparse (scan&parse texto))))
       (verificar etiqueta (unparse (scan&parse una)) una))))
 
+;; ---- ayudas de la segunda entrega ----
+
+;; el texto contiene el fragmento
+(define contiene?
+  (lambda (texto fragmento)
+    (cond ((< (string-length texto) (string-length fragmento)) #f)
+          ((string=? (substring texto 0 (string-length fragmento)) fragmento) #t)
+          (else (contiene? (substring texto 1 (string-length texto)) fragmento)))))
+
+;; el programa se rechaza y el mensaje dice lo que se espera
+(define prueba-rechazo-con
+  (lambda (etiqueta texto fragmento)
+    (let ((r (intentar texto)))
+      (verificar etiqueta
+                 (if (and (empieza-con-error? r) (contiene? r fragmento)) "rechazado" r)
+                 "rechazado"))))
+
+;; compara el contenido del almacen (celdas con numeros) con lo esperado
+(define prueba-almacen
+  (lambda (etiqueta esperado)
+    (verificar etiqueta (unir (map number->string el-almacen) ",") esperado)))
+
+
 ;;; ==========================================================
 ;;; Primera entrega: léxico, gramática, unparse y núcleo
 ;;; ==========================================================
@@ -159,12 +182,52 @@
 
 (eopl:printf "~%== Segunda entrega ==~%")
 
-;; Agregue aquí las pruebas de la segunda entrega: bloques atomic que
-;; confirman y que revierten, anidamiento, registros, y al menos cinco
-;; programas mal tipados con prueba-rechazo o prueba-tipo. Por ejemplo:
-;;
-;; (prueba-tipo "tipo de un proc" "proc (x: int) x end" "(int -> int)")
-;; (prueba-rechazo "suma de int y bool" "+(1, true)")
+;; ---- almacen con transacciones (directo sobre el TAD) ----
+(initialize-store!) (newref 1) (newref 2)
+(abrir-transaccion)
+(setref! (a-ref 0) 10) (setref! (a-ref 0) 20) (setref! (a-ref 1) 30) (newref 99)
+(prueba-almacen "dentro de la transaccion se ve lo escrito" "20,30,99")
+(revertir-transaccion)
+(prueba-almacen "revertir deja el almacen como al entrar" "1,2")
+
+(initialize-store!) (newref 1)
+(abrir-transaccion) (setref! (a-ref 0) 5) (confirmar-transaccion)
+(prueba-almacen "confirmar deja las escrituras" "5")
+
+(initialize-store!) (newref 1) (newref 2)
+(abrir-transaccion) (setref! (a-ref 0) 10)
+(abrir-transaccion) (setref! (a-ref 0) 11) (setref! (a-ref 1) 22)
+(revertir-transaccion)
+(prueba-almacen "la hija que aborta revierte solo lo suyo" "10,2")
+
+(initialize-store!) (newref 1) (newref 2)
+(abrir-transaccion) (setref! (a-ref 0) 10)
+(abrir-transaccion) (setref! (a-ref 0) 11) (setref! (a-ref 1) 22)
+(confirmar-transaccion)
+(revertir-transaccion)
+(prueba-almacen "si el padre aborta se deshace tambien lo de la hija" "1,2")
+
+;; ---- transacciones en programas ----
+(prueba "atomic confirma"
+        "let c = ref(1) in begin atomic set c := 5 onfail (m) unit end; deref(c) end end" "5")
+(prueba "el bloque devuelve el valor del cuerpo" "atomic 7 onfail (m) 0 end" "7")
+(prueba "dentro del bloque deref ve lo escrito"
+        "let c = ref(1) in atomic begin set c := 2; deref(c) end onfail (m) 0 end end" "2")
+(prueba "abort revierte"
+        "let c = ref(1) in begin atomic begin set c := 9; abort(\"x\") end onfail (m) unit end; deref(c) end end"
+        "1")
+(prueba "el manejador recibe el mensaje" "atomic abort(\"falla\") onfail (m) m end" "\"falla\"")
+(prueba "una celda creada dentro se descarta"
+        "let a = ref(ref(0)) in begin atomic begin set a := ref(5); abort(\"x\") end onfail (m) unit end; deref(deref(a)) end end"
+        "0")
+(prueba "la hija revierte solo lo suyo"
+        "let a = ref(1) in begin atomic begin set a := 2; atomic begin set a := 3; abort(\"h\") end onfail (m) unit end end onfail (m) unit end; deref(a) end end"
+        "2")
+(prueba "un aborto en el manejador lo atrapa el padre"
+        "atomic atomic abort(\"a\") onfail (m) abort(\"b\") end onfail (m2) m2 end"
+        "\"b\"")
+(prueba-rechazo "abort fuera de atomic" "abort(\"x\")")
+(prueba-rechazo "abort en el manejador sin padre" "atomic abort(\"a\") onfail (m) abort(\"b\") end")
 
 ;;; ==========================================================
 ;;; Resumen
