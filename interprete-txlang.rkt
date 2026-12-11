@@ -6,15 +6,16 @@
   Lenguajes de Programación, Universidad del Valle.
 
   El archivo va en nueve secciones, en el orden en que se construye un
-  interpretador. La primera entrega llena las secciones 1 a 6 y la 8; la
-  segunda agrega al almacén el registro que permite revertir, los registros
-  del lenguaje y el chequeador de tipos de la sección 7.
-
-  Lo que hay ahora es el andamiaje mínimo para que las baterías corran: una
-  gramática con un solo literal, un value-of de una cláusula y la interfaz
-  que usan pruebas-txlang.rkt y ejemplos-anexo.rkt. Todo lo demás lo pone el
-  grupo, siguiendo la gramática y la semántica del enunciado.
+  interpretador:
+    1. Especificación léxica       6. Valores expresados
+    2. Especificación gramatical   7. Chequeador de tipos
+    3. Unparse                     8. Interpretador
+    4. TAD ambiente                9. Interfaz
+    5. TAD almacén (con transacciones)
 |#
+
+;; abort lanza una señal con raise y el atomic la atrapa con with-handlers
+(require (only-in racket/base with-handlers raise))
 
 ;;; ==========================================================
 ;;; 1. Especificación léxica
@@ -958,6 +959,44 @@
                             (length ids) (length args)))))
         (eopl:error 'apply "Se esperaba un procedimiento y se obtuvo: ~s" proc))))
 
+;; ---------- transacciones ----------
+
+;; atomic: abre una transaccion y evalua el cuerpo. Si termina bien la
+;; confirma; si aborta, la revierte y evalua el onfail con m ligado al mensaje.
+(define evaluar-atomic
+  (lambda (body id si-falla amb)
+    (begin
+      (abrir-transaccion)
+      (let ((resultado (with-handlers ((senal-aborto? (lambda (senal) senal)))
+                         (value-of body amb))))
+        (if (senal-aborto? resultado)
+            (begin
+              (revertir-transaccion)
+              (value-of si-falla
+                        (ambiente-extendido (list id)
+                                            (list (mensaje-del-aborto resultado))
+                                            amb)))
+            (begin
+              (confirmar-transaccion)
+              resultado))))))
+
+(define mensaje-del-aborto
+  (lambda (senal)
+    (cases senal-aborto senal
+      (un-aborto (mensaje) mensaje))))
+
+;; abort: solo tiene sentido dentro de un atomic; lanza la señal que el
+;; atomic mas cercano atrapa
+(define evaluar-abort
+  (lambda (e amb)
+    (let ((mensaje (value-of e amb)))
+      (cond
+        ((not (string? mensaje))
+         (eopl:error 'abort "abort exige una cadena y se obtuvo: ~s" mensaje))
+        ((not (hay-transaccion?))
+         (eopl:error 'abort "abort fuera de un bloque atomic: ~a" mensaje))
+        (else (raise (un-aborto mensaje)))))))
+
 (define value-of
   (lambda (exp amb)
     (cases expresion exp
@@ -996,7 +1035,11 @@
           (aplicar-procedimiento proc (evaluar-lista rands amb))))
       (letrec-exp (tipos-ret procnames idss tiposs cuerpos body)
         (value-of body (ambiente-extendido-recursivo procnames idss cuerpos amb)))
-      ;; atomic, abort, new y field son de la segunda entrega
+      (atomic-exp (body id si-falla)
+        (evaluar-atomic body id si-falla amb))
+      (abort-exp (e)
+        (evaluar-abort e amb))
+      ;; new y field van con los registros
       (else (eopl:error 'value-of
                         "Esta construccion se implementa en la segunda entrega")))))
 
