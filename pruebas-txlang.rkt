@@ -229,6 +229,52 @@
 (prueba-rechazo "abort fuera de atomic" "abort(\"x\")")
 (prueba-rechazo "abort en el manejador sin padre" "atomic abort(\"a\") onfail (m) abort(\"b\") end")
 
+;; ---- registros ----
+(prueba "campos en cualquier orden"
+        "record Punto { x: int, y: int } let p = new Punto { y = 2, x = 1 } in field(p, x) end" "1")
+(prueba "registro como argumento"
+        "record P { x: int } let f = proc (p: P) field(p, x) end in apply f (new P { x = 3 }) end" "3")
+(prueba "campo mutable"
+        "record C { saldo: ref(int) } let c = new C { saldo = ref(10) } in begin set field(c, saldo) := 20; deref(field(c, saldo)) end end"
+        "20")
+(prueba-rechazo-con "campo inexistente"
+        "record P { x: int } let p = new P { x = 1 } in field(p, z) end" "no tiene el campo")
+(prueba-rechazo-con "falta un campo"
+        "record P { x: int, y: int } new P { x = 1 }" "le falta el campo")
+(prueba-rechazo-con "sobra un campo"
+        "record P { x: int } new P { x = 1, y = 2 }" "no tiene el campo")
+(prueba-rechazo-con "registro no declarado" "new Q { x = 1 }" "no esta declarado")
+(prueba-rechazo-con "campo con otro tipo" "record P { x: int } new P { x = true }" "Se esperaba int y se encontro bool")
+
+;; ---- tipos ----
+(prueba-tipo "tipo de un proc" "proc (x: int) x end" "(int -> int)")
+(prueba-tipo "tipo de ref" "ref(true)" "ref(bool)")
+(prueba-tipo "tipo de deref" "let c = ref(1) in deref(c) end" "int")
+(prueba-tipo "tipo de atomic" "atomic 1 onfail (m) 2 end" "int")
+(prueba-tipo "abort cabe en cualquier rama" "if true then abort(\"x\") else 1 end" "int")
+(prueba-tipo "tipo de un registro" "record P { x: int } new P { x = 1 }" "P")
+
+;; ---- programas mal tipados (no se evaluan) ----
+(prueba-rechazo-con "anexo 9: set de int en ref(bool)"
+        "let bandera = ref(true) in set bandera := 1 end" "Se esperaba bool y se encontro int")
+(prueba-rechazo-con "anexo 9: deref de un entero" "deref(5)" "En deref se esperaba ref(T) y se encontro int")
+(prueba-rechazo-con "suma de int y bool" "+(1, true)" "Se esperaba int y se encontro bool")
+(prueba-rechazo-con "if con prueba int" "if 1 then 2 else 3 end" "Se esperaba bool y se encontro int")
+(prueba-rechazo-con "ramas de distinto tipo" "if true then 1 else \"a\" end" "Se esperaba int y se encontro string")
+(prueba-rechazo-con "apply de un entero" "apply 5 (1)" "En apply se esperaba un procedimiento")
+(prueba-rechazo-con "argumento de otro tipo"
+        "let f = proc (x: int) x end in apply f (true) end" "Se esperaba int y se encontro bool")
+(prueba-rechazo-con "letrec con cuerpo de otro tipo"
+        "letrec int f (n: int) = true in apply f (1) end" "Se esperaba int y se encontro bool")
+(prueba-rechazo-con "atomic con cuerpo y onfail distintos"
+        "atomic 1 onfail (m) \"a\" end" "Se esperaba int y se encontro string")
+(prueba-rechazo-con "abort con un no string" "atomic abort(5) onfail (m) 0 end" "Se esperaba string y se encontro int")
+(prueba-rechazo-con "while con condicion int" "while 1 do 2 end" "Se esperaba bool y se encontro int")
+(prueba-rechazo-con "modulo con flotantes" "%(1.0, 2.0)" "Se esperaba int y se encontro float")
+(prueba "un programa mal tipado no se evalua"
+        "begin print(\"no deberia imprimirse\"); +(1, true) end"
+        "ERROR: check-equal-type!: Se esperaba int y se encontro bool en: +(1, true)")
+
 ;;; ==========================================================
 ;;; Resumen
 ;;; ==========================================================
